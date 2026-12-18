@@ -1,9 +1,15 @@
 import { normalize } from './categorize'
 import type { Transaction } from './types'
 
-/** Escapa campo CSV: aspas quando tem ;, " ou quebra de linha (aspas dobrada). */
+/**
+ * Escapa campo CSV: aspas quando tem ;, " ou quebra de linha (aspas
+ * dobrada) e neutraliza fórmula de planilha — descrição começando com
+ * =, +, - ou @ ganha um ' na frente pra não executar no Excel/Sheets
+ * (o importador desfaz esse ' na volta).
+ */
 function escapeCell(value: string): string {
-  return /[";\n\r]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value
+  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value
+  return /[";\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe
 }
 
 /** Valor no formato BR que o próprio importador lê de volta: -486,32 */

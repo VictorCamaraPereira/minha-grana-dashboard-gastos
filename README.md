@@ -6,9 +6,30 @@ dinheiro tá indo — resumo do mês, gráfico por categoria e evolução mês a
 Simples, direto e fácil de demonstrar em 10 segundos, tá ligado?
 
 > ⚠️ Os dados de exemplo são **100% fictícios** (marcados com `[DEMO]` na tela).
-> Nada de dado financeiro real no portfólio. E tudo que tu importa fica salvo
-> **só no teu navegador** (`localStorage`) — não vai pra servidor nenhum.
+> Nada de dado financeiro real no portfólio. O que tu importa fica salvo na
+> **tua conta, no banco** (Vercel Blob privado) — sincroniza entre aparelhos.
 
+## Conta, login e banco (Vercel Blob privado)
+
+- **Criar conta / entrar** com nome, e-mail e senha (mínimo 8 caracteres). A conta
+  e o extrato e as metas moram num **Vercel Blob privado** conectado ao projeto (mesmo padrão
+  do mini-SIEM/encurtador/uptime): sincroniza entre celular e PC, e limpar o
+  navegador não apaga nada. Token do Blob é injetado pela Vercel — nenhuma
+  credencial no código.
+- Senha nunca em texto puro: **scrypt + salt por conta no servidor**
+  (`api/conta.js`); sessão de 7 dias em **cookie HttpOnly** (no banco fica
+  só o hash do token). "Sair" invalida a sessão na hora.
+- **Cada conta só vê os próprios dados**: o servidor tira o dono da sessão, nunca
+  do corpo da requisição. Conta nova começa com os exemplos fictícios.
+- **Migração sem perda**: quem já tinha conta/dados neste navegador (era
+  localStorage) entra com o **mesmo e-mail** — se o servidor ainda não tem dados
+  pra conta, os dados locais sobem pro banco e as chaves antigas são limpas
+  (ver `src/lib/auth.ts`). localStorage não guarda mais conta, sessão nem dado.
+- Limitações honestas: Blob não é banco relacional (duas gravações simultâneas
+  da mesma conta = última escrita vence; escala de verdade pede Postgres), sem
+  recuperação de senha por e-mail, e rodando local sem o token do Blob a API usa
+  memória temporária só pra desenvolver (na Vercel sem store conectado, responde
+  500 em vez de fingir que salvou). Conferir de fora: `GET /api/conta?acao=saude`.
 ## O que faz
 
 - 📥 **Importa extrato CSV** em formato flexível, com prévia antes de confirmar:
@@ -47,7 +68,7 @@ Simples, direto e fácil de demonstrar em 10 segundos, tá ligado?
 - 🎯 **Orçamento mensal por categoria**: limite editável por categoria (todas
   aparecem, mesmo sem gasto no mês), barra de progresso com percentual e
   sobra, amarelo a partir de 80% e alerta vermelho quando estoura — salvo no
-  `localStorage`. Com o filtro em "todos os meses", o orçamento olha o mês
+  na conta (banco). Com o filtro em "todos os meses", o orçamento olha o mês
   mais recente (teto mensal não compara contra vários meses somados)
 - ✍️ **Lançamento manual** (entrada ou saída), exclusão e botão de limpar tudo
 - 🧪 **Botão de dados de exemplo** pra demonstrar sem precisar de arquivo
@@ -127,14 +148,15 @@ sem precisar montar componente nenhum.
 - **Agregação de dados**: totais por mês e por categoria a partir dos lançamentos crus
 - **Gráfico sem biblioteca**: SVG gerado a partir dos dados, leve e sob controle
 - **TypeScript na prática**: lançamento, categoria e meta tipados, erro pego antes da tela
-- **Testes automatizados** (Vitest, 49 testes) na parte que mais quebra: parsing,
+- **Testes automatizados** (Vitest, 63 testes) na parte que mais quebra: parsing,
   categorização, deduplicação, exportação (com round-trip) e orçamento
 - **Produto**: valor óbvio em segundos — importa (ou carrega a demo) e já vê o resumo
 
 ## Limitações honestas / próximos passos
 
-- Dados só no navegador (`localStorage`): sem login, sem sincronizar entre aparelhos.
-  O próximo passo natural seria Supabase (banco + auth) + deploy na Vercel.
+- Conta e dados no Vercel Blob privado (ver seção acima): Blob não é banco
+  relacional — duas gravações simultâneas da mesma conta = última escrita vence.
+  Escala de verdade pediria Postgres; sem recuperação de senha por e-mail.
 - Categorização é por palavra-chave (regras fixas em `src/lib/categorize.ts`) —
   não aprende com a tua correção ainda; dá pra evoluir pra lembrar a escolha manual.
 - Sem exportação em PDF nem gráfico de pizza — CSV resolve a portabilidade e

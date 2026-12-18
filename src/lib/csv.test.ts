@@ -87,3 +87,25 @@ describe('parseCsv', () => {
     expect(parseCsv('').errors).toEqual(['Arquivo vazio.'])
   })
 })
+
+describe('regressões 2026-12-18 (adversarial)', () => {
+  it('data que não existe no calendário é rejeitada', () => {
+    expect(parseDate('31/02/2026')).toBeNull()
+    expect(parseDate('29/02/2025')).toBeNull()
+    expect(parseDate('29/02/2024')).toBe('2024-02-29')
+    expect(parseDate('2026-13-40')).toBeNull()
+    expect(parseDate('2026-00-10')).toBeNull()
+    expect(parseDate('2026-02-31')).toBeNull()
+  })
+  it('sinal duplicado não inverte o valor em silêncio', () => {
+    expect(parseAmount('--5')).toBeNull()
+    expect(parseAmount('(-45,00)')).toBeNull()
+    expect(parseAmount('1e5')).toBeNull()
+    expect(parseAmount('-5')).toBe(-5)
+  })
+  it('campo entre aspas com quebra de linha importa inteiro', () => {
+    const r = parseCsv('data;descricao;valor\n05/01/2026;"linha1\nlinha2";-10,50')
+    expect(r.errors).toEqual([])
+    expect(r.transactions[0].description).toBe('linha1\nlinha2')
+  })
+})

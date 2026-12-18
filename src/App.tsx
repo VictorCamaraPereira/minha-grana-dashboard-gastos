@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
+import { AuthScreen } from './components/AuthScreen'
 import { BudgetPanel } from './components/BudgetPanel'
+import {
+  carregarDados, lerDadosLocaisAntigos, logout, salvarDados, sessaoAtual,
+  type UsuarioPublico,
+} from './lib/auth'
 import { CategoryChart, MonthlyChart } from './components/Charts'
 import { byMonth, expensesByCategory, formatBRL, formatMonth, monthOf, summarize } from './lib/aggregate'
 import { budgetsByCategory, resolveBudgetMonth } from './lib/budget'
@@ -11,17 +16,6 @@ import { exportFileName, transactionsToCsv } from './lib/exportCsv'
 import { sampleTransactions } from './lib/sample'
 import { CATEGORIES, type Category, type Goals, type ParseResult, type Transaction } from './lib/types'
 
-const TX_KEY = 'dashboard-gastos:transactions'
-const GOALS_KEY = 'dashboard-gastos:goals'
-
-function load<T>(key: string, fallback: T): T {
-  try {
-    const raw = localStorage.getItem(key)
-    return raw ? (JSON.parse(raw) as T) : fallback
-  } catch {
-    return fallback
-  }
-}
 
 const uid = () => `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
 
@@ -86,9 +80,13 @@ function formatDateShort(iso: string): string {
   return d.toLocaleDateString('pt-BR', { day: '2-digit', month: 'short', year: 'numeric' }).replace('.', '')
 }
 
-export default function App() {
-  const [transactions, setTransactions] = useState<Transaction[]>(() => load(TX_KEY, []))
-  const [goals, setGoals] = useState<Goals>(() => load(GOALS_KEY, {}))
+function Dashboard({ user, onSair }: { user: UsuarioPublico; onSair: () => void }) {
+  // Conta e dados no servidor (banco): sincroniza entre aparelhos.
+  const [transactions, setTransactions] = useState<Transaction[]>([])
+  const [goals, setGoals] = useState<Goals>({})
+  const [pronto, setPronto] = useState(false)
+  const [erroCarregar, setErroCarregar] = useState('')
+  const ultimoSalvoRef = useRef<string | null>(null)
   const [monthFilter, setMonthFilter] = useState<string>('todos')
   const [categoryFilter, setCategoryFilter] = useState<string>('todas')
   const [search, setSearch] = useState('')
@@ -97,8 +95,59 @@ export default function App() {
   const fileRef = useRef<HTMLInputElement>(null)
   const [form, setForm] = useState(() => ({ date: new Date().toISOString().slice(0, 10), description: '', amount: '', type: 'saida' }))
 
-  useEffect(() => localStorage.setItem(TX_KEY, JSON.stringify(transactions)), [transactions])
-  useEffect(() => localStorage.setItem(GOALS_KEY, JSON.stringify(goals)), [goals])
+  // Carrega extrato+metas da conta no banco. Conta sem dados no servidor +
+  // dados antigos neste navegador (era localStorage, mesmo e-mail) = migra
+  // pra cima e limpa as chaves antigas só depois de salvar confirmado.
+  useEffect(() => {
+    let vivo = true
+    ;(async () => {
+      try {
+        const dados = await carregarDados()
+        if (!vivo) return
+        if (dados) {
+          const tx = Array.isArray(dados.transactions) ? (dados.transactions as Transaction[]) : []
+          const metas = (dados.goals ?? {}) as Goals
+          ultimoSalvoRef.current = JSON.stringify({ transactions: tx, goals: metas })
+          setTransactions(tx)
+          setGoals(metas)
+        } else {
+          const antigos = lerDadosLocaisAntigos(user.email)
+          if (antigos) {
+            const tx = antigos.dados.transactions as Transaction[]
+            const metas = antigos.dados.goals as Goals
+            await salvarDados({ transactions: tx, goals: metas })
+            antigos.limpar()
+            if (!vivo) return
+            ultimoSalvoRef.current = JSON.stringify({ transactions: tx, goals: metas })
+            setTransactions(tx)
+            setGoals(metas)
+            setNotice('☁️ Teus dados que tavam só neste navegador subiram pra tua conta — agora sincronizam entre aparelhos.')
+          } else {
+            ultimoSalvoRef.current = JSON.stringify({ transactions: [], goals: {} })
+          }
+        }
+        if (vivo) setPronto(true)
+      } catch (e) {
+        if (vivo) setErroCarregar(e instanceof Error ? e.message : 'Não consegui carregar teus dados do servidor.')
+      }
+    })()
+    return () => { vivo = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user.id])
+
+  // Salva no banco (debounce) só depois de carregar — nunca sobrescreve o
+  // servidor com estado vazio de tela recém-aberta.
+  useEffect(() => {
+    if (!pronto) return
+    const payload = JSON.stringify({ transactions, goals })
+    if (payload === ultimoSalvoRef.current) return
+    const timer = setTimeout(() => {
+      salvarDados({ transactions, goals })
+        .then(() => { ultimoSalvoRef.current = payload })
+        .catch(() => setNotice('⚠️ Não consegui salvar no servidor agora — confere a internet. A alteração tá na tela e tento de novo na próxima mexida.'))
+    }, 600)
+    return () => clearTimeout(timer)
+  }, [transactions, goals, pronto])
 
   const months = useMemo(() => byMonth(transactions), [transactions])
   const hasDemo = transactions.some((t) => t.isDemo)
@@ -203,6 +252,24 @@ export default function App() {
     setNotice('✅ Lançamento adicionado (categoria automática — dá pra trocar na lista).')
   }
 
+  if (!pronto) {
+    return (
+      <main className="page">
+        <section className="card">
+          {erroCarregar ? (
+            <>
+              <p className="auth-error" role="alert">⚠️ {erroCarregar}</p>
+              <p className="hint">Nada foi apagado — recarrega a página pra tentar de novo.</p>
+              <button type="button" className="btn" onClick={onSair}>Sair</button>
+            </>
+          ) : (
+            <p>☁️ Carregando tua grana da conta…</p>
+          )}
+        </section>
+      </main>
+    )
+  }
+
   return (
     <main className="page">
       <header className="hero">
@@ -219,14 +286,18 @@ export default function App() {
               <p className="eyebrow">Dashboard de gastos pessoais · React + Vite + TypeScript</p>
               <h1>Minha Grana 💚</h1>
               <p className="subtitle">
-                Oi! Importa o extrato em CSV e vê pra onde tua grana tá indo — categoria,
-                orçamento e evolução mês a mês, sem complicação. Tudo salvo só no teu navegador.
+                Oi, {user.nome.split(' ')[0]}! Importa o extrato em CSV e vê pra onde tua grana tá indo — categoria,
+                orçamento e evolução mês a mês, sem complicação. Só a tua conta vê esses dados.
               </p>
             </div>
           </div>
           <div className="hero-meta">
             <span className="period-pill big">{periodLabel}</span>
             <span className="hero-count">{transactions.length} lançamento(s) no total</span>
+            <span className="hero-user">
+              👤 {user.nome} <span className="hero-user-email">({user.email})</span>
+              <button type="button" className="logout-btn" onClick={onSair}>Sair</button>
+            </span>
           </div>
         </div>
 
@@ -281,8 +352,8 @@ export default function App() {
           <span className="quick-icon">{icons.download}</span>
           <span className="quick-label">Exportar CSV <span className="btn-count">{filtered.length}</span></span>
         </button>
-        <button className="quick danger" title="Apagar todos os lançamentos deste navegador"
-          onClick={() => { setTransactions([]); setNotice('🗑️ Todos os lançamentos foram apagados deste navegador.') }}>
+        <button className="quick danger" title="Apagar todos os lançamentos da tua conta"
+          onClick={() => { setTransactions([]); setNotice('🗑️ Todos os lançamentos foram apagados da tua conta.') }}>
           <span className="quick-icon">{icons.trash}</span>
           <span className="quick-label">Limpar tudo</span>
         </button>
@@ -483,8 +554,35 @@ export default function App() {
       </section>
 
       <footer>
-        Minha Grana 💚 · React + Vite + TypeScript · gráficos em SVG próprio · dados só no teu navegador (localStorage)
+        Minha Grana 💚 · React + Vite + TypeScript · gráficos em SVG próprio · conta e dados no banco (Vercel Blob privado), sincronizando entre aparelhos
       </footer>
     </main>
+  )
+}
+
+/** Gate de conta: sem sessão válida, só a tela de login/cadastro aparece. */
+export default function App() {
+  const [user, setUser] = useState<UsuarioPublico | null>(null)
+  const [conferindo, setConferindo] = useState(true)
+  useEffect(() => {
+    sessaoAtual()
+      .then(setUser)
+      .catch(() => setUser(null))
+      .finally(() => setConferindo(false))
+  }, [])
+  if (conferindo) {
+    return (
+      <main className="page">
+        <section className="card"><p>☁️ Conferindo tua sessão…</p></section>
+      </main>
+    )
+  }
+  if (!user) return <AuthScreen onEntrar={setUser} />
+  return (
+    <Dashboard
+      key={user.id}
+      user={user}
+      onSair={() => { void logout(); setUser(null) }}
+    />
   )
 }

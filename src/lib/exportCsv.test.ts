@@ -67,3 +67,17 @@ describe('exportFileName', () => {
     expect(exportFileName({})).toBe('lancamentos-todos-os-meses.csv')
   })
 })
+
+describe('regressões 2026-12-18 (adversarial)', () => {
+  it('descrição-fórmula é neutralizada e volta idêntica na reimportação', () => {
+    const csv = transactionsToCsv([tx({ description: '=2+5+cmd' })])
+    expect(csv).toContain("'=2+5+cmd")
+    expect(parseCsv(csv).transactions[0].description).toBe('=2+5+cmd')
+  })
+  it('descrição com quebra de linha sobrevive ao round-trip', () => {
+    const csv = transactionsToCsv([tx({ description: 'linha1\nlinha2' })])
+    const r = parseCsv(csv)
+    expect(r.errors).toEqual([])
+    expect(r.transactions[0].description).toBe('linha1\nlinha2')
+  })
+})

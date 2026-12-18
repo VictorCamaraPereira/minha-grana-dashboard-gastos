@@ -52,8 +52,14 @@ export function parseAmount(raw: string): number | null {
     negative = true
     s = s.slice(1, -1)
   }
+  // Sinal duplicado/confuso ("--5", "+-5", "(-5)") é inválido — antes
+  // "--5" virava +5 (sinal invertido em silêncio).
+  if (/^[+-]/.test(s) && negative) return null
+  if (/^[+-]{2,}/.test(s)) return null
   if (s.startsWith('-')) negative = true
   s = s.replace(/^[+-]/, '')
+  // Só dígitos e separadores: barra "1e5", "0x10", "12abc" etc.
+  if (!/^[\d.,]+$/.test(s)) return null
 
   if (s.includes(',')) {
     // formato BR: ponto é milhar, vírgula é decimal
@@ -68,17 +74,28 @@ export function parseAmount(raw: string): number | null {
   return negative ? -value : value
 }
 
+/** Data existe no calendário? (31/02 e 29/02 em ano não bissexto não.) */
+function dataReal(year: number, month: number, day: number): boolean {
+  if (month < 1 || month > 12 || day < 1) return false
+  const diasNoMes = new Date(Date.UTC(year, month, 0)).getUTCDate()
+  return day <= diasNoMes
+}
+
 /** Aceita DD/MM/YYYY, DD-MM-YYYY e YYYY-MM-DD. Retorna ISO ou null. */
 export function parseDate(raw: string): string | null {
   const s = raw.trim()
   let m = s.match(/^(\d{4})-(\d{2})-(\d{2})/)
-  if (m) return `${m[1]}-${m[2]}-${m[3]}`
+  if (m) {
+    const [, y, mo, d] = m
+    if (!dataReal(Number(y), Number(mo), Number(d))) return null
+    return `${y}-${mo}-${d}`
+  }
   m = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/)
   if (m) {
     const [, d, mo, y] = m
     const day = Number(d)
     const month = Number(mo)
-    if (day < 1 || day > 31 || month < 1 || month > 12) return null
+    if (!dataReal(Number(y), month, day)) return null
     return `${y}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
   }
   return null
@@ -100,9 +117,46 @@ function findColumn(headers: string[], candidates: string[]): number {
  * - coluna de categoria opcional; sem ela, categoriza por palavra-chave
  * Linhas inválidas viram erro legível, não quebram a importação inteira.
  */
+/**
+ * Divide o texto em registros CSV respeitando aspas: quebra de linha
+ * dentro de campo entre aspas NÃO separa registro (antes, descrição
+ * exportada com \n se perdia na reimportação). Devolve também a linha
+ * física onde cada registro começa, pra mensagem de erro bater.
+ */
+function splitCsvRecords(text: string): { record: string; lineNo: number }[] {
+  const records: { record: string; lineNo: number }[] = []
+  let current = ''
+  let inQuotes = false
+  let line = 1
+  let startLine = 1
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (ch === '"') {
+      if (inQuotes && text[i + 1] === '"') {
+        current += '""'
+        i++
+      } else {
+        inQuotes = !inQuotes
+        current += ch
+      }
+    } else if (ch === '\n' && !inQuotes) {
+      if (current.trim().length > 0) records.push({ record: current, lineNo: startLine })
+      current = ''
+      line++
+      startLine = line
+    } else {
+      if (ch === '\n') line++
+      if (ch !== '\r' || inQuotes) current += ch
+    }
+  }
+  if (current.trim().length > 0) records.push({ record: current, lineNo: startLine })
+  return records
+}
+
 export function parseCsv(text: string): ParseResult {
   const delimiter = detectDelimiter(text)
-  const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0)
+  const records = splitCsvRecords(text)
+  const lines = records.map((r) => r.record)
   const errors: string[] = []
   const transactions: ParseResult['transactions'] = []
   if (lines.length === 0) return { transactions, errors: ['Arquivo vazio.'], delimiter }
@@ -126,9 +180,11 @@ export function parseCsv(text: string): ParseResult {
   const start = hasHeader ? 1 : 0
   for (let i = start; i < lines.length; i++) {
     const cells = splitCsvLine(lines[i], delimiter)
-    const lineNo = i + 1
+    const lineNo = records[i].lineNo
     const date = parseDate(cells[cols.date] ?? '')
-    const description = (cells[cols.desc] ?? '').trim()
+    // Desfaz a proteção anti-fórmula do export ('=... -> =...) pra
+    // descrição voltar idêntica na reimportação.
+    const description = (cells[cols.desc] ?? '').trim().replace(/^'([=+\-@])/, '$1')
     const amount = parseAmount(cells[cols.amount] ?? '')
     if (!date) {
       errors.push(`Linha ${lineNo}: data não reconhecida ("${cells[cols.date] ?? ''}").`)
